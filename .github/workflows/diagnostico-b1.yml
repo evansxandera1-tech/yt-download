@@ -22,25 +22,33 @@ jobs:
       - name: Comprobar acceso por pista sin conservar contenido
         run: |
           /tmp/b1/bin/python - <<'PY'
-          import subprocess,sys,tempfile,pathlib
+          import subprocess,sys,tempfile,pathlib,re
+          def serverlog():
+              return subprocess.run(['docker','logs','proveedor'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
+          def report(label,source,data):
+              tags=['login_required','sign in','not a bot','generating a','generated a','fetching po token','generating po token','generated po token','generated pot','/get_pot','po token required','missing po token','no po token','gvs po token','player po token','po token providers','downloading webpage','player api json','downloading m3u8','downloading 1 format','unable to download video data','http error 403','http error 429','requested format','timed out','certificate verify failed','challenge solving failed','video unavailable']
+              text=data.decode(errors='replace').lower()
+              for i,line in enumerate(text.splitlines(),1):
+                  hits=[t for t in tags if t in line]
+                  if hits:
+                      clients=re.findall(r'\b(?:web_safari|web safari|mweb|tv samsung|tv|android|ios|web|visionos|bgutil)\b',line)
+                      print('TRACE',label,source,i,','.join(hits),','.join(dict.fromkeys(clients)))
+              print('CHECK',label,source,[(t,text.count(t)) for t in tags[:3]+['generating a']])
+              return text
           with tempfile.TemporaryDirectory() as folder:
               ok=True
               for label,fmt in [('video','bv[height<=720]'),('audio','ba')]:
-                  p=subprocess.run([sys.executable,'-m','yt_dlp','--ignore-config','--no-playlist','--js-runtimes','node','--test','--verbose','--retries','0','--extractor-retries','0','--fragment-retries','0','-f',fmt,'-o',label,'https://www.youtube.com/watch?v=g0KyIyw2anA'],cwd=folder,capture_output=True,timeout=100)
-                  log=(p.stdout+p.stderr).decode(errors='replace').lower()
-                  print(label,'plugin detectado:', 'bgutil' in log)
-                  server=subprocess.run(['docker','logs','proveedor'],capture_output=True)
-                  events=(server.stdout+server.stderr).decode(errors='replace').lower()
-                  print('Registro de proveedor en yt-dlp:',any('bgutil' in l and 'po token providers' in l for l in log.splitlines()))
-                  print('Indicio de solicitud:', '/get_pot' in events or 'fetching po token' in log or 'generating po token' in events)
-                  print('Indicio de generacion:', 'generated po token' in events or 'generated pot' in events)
+                  start=len(serverlog())
+                  p=subprocess.run([sys.executable,'-m','yt_dlp','--ignore-config','--no-playlist','--js-runtimes','node','--test','--verbose','--retries','0','--extractor-retries','0','--fragment-retries','0','-f',fmt,'-o',label,'https://www.youtube.com/watch?v=g0KyIyw2anA'],cwd=folder,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
+                  log=report(label,'yt-dlp',p.stdout)
+                  report(label,'BGUtil',serverlog()[start:])
                   if not p.returncode and pathlib.Path(folder,label).stat().st_size:
                       print(label,'muestra recibida')
                       continue
                   ok=False
-                  reason=next((s for s in ['not a bot','sign in','403','429','requested format','unavailable','timed out','certificate'] if s in log),'otro error')
+                  reason=next((s for s in ['login_required','not a bot','sign in','http error 403','http error 429','requested format','unavailable','timed out','certificate'] if s in log),'otro error')
                   print(label,reason)
-                  if reason in ['not a bot','sign in','429']: break
+                  if reason in ['login_required','not a bot','sign in','http error 429']: break
               sys.exit(0 if ok else 1)
           PY
       - if: always()
