@@ -1,0 +1,66 @@
+name: Prueba de reproducción de Era Swap
+on:
+  push:
+    branches: [prueba/era-swap-3112]
+    paths: ['.github/workflows/prueba-sesion.yml']
+permissions: {}
+jobs:
+  comprobar:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Instalar herramientas sin credenciales
+        run: python3 -m pip install -q 'yt-dlp[default]==2026.12.12' imageio-ffmpeg
+      - name: Verificar medios sin exportar la sesión ni los archivos
+        env:
+          SESSION: ${{ secrets.YOUTUBE_COOKIES }}
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import os,sys,tempfile,pathlib,subprocess,base64,json
+          def stop(reason):
+              print('DIAGNOSTICO',reason,flush=True)
+              sys.exit(1)
+          raw=os.environ.pop('SESSION','').strip()
+          if not raw:stop('secreto_ausente')
+          print('RESULTADO secreto_presente')
+          if '\t' not in raw and not raw.startswith(('[','{','#')):
+              try:raw=base64.b64decode(''.join(raw.split()),validate=True).decode()
+              except Exception:pass
+          rows=[]
+          try:
+              if raw.startswith(('[','{')):
+                  data=json.loads(raw)
+                  if isinstance(data,dict):data=data['cookies']
+                  for item in data:
+                      d=item['domain']
+                      rows.append([d,str(d.startswith('.')).upper(),item.get('path','/'),str(item.get('secure',True)).upper(),str(max(0,int(item.get('expirationDate') or 0))),item['name'],item['value']])
+              else:
+                  rows=[l.removeprefix('#HttpOnly_').split('\t') for l in raw.splitlines()]
+              rows=[r for r in rows if len(r)==7 and (r[0].lstrip('.')=='youtube.com' or r[0].endswith('.youtube.com')) and not any(set('\r\n\t')&set(x) for x in r)]
+          except Exception:stop('formato_invalido')
+          if not rows:stop('sin_filas_youtube_netscape_o_json')
+          if not any(r[5] in ('SID','SAPISID','__Secure-3PAPISID','__Secure-1PAPISID','__Secure-3PSID','__Secure-1PSID') and r[6] for r in rows):stop('sin_cookies_de_sesion')
+          import imageio_ffmpeg
+          with tempfile.TemporaryDirectory() as tmp:
+              os.chdir(tmp)
+              os.umask(0o077)
+              p=pathlib.Path('cookies.txt')
+              p.write_text('# Netscape HTTP Cookie File\n'+'\n'.join('\t'.join(r) for r in rows)+'\n')
+              cmd=[sys.executable,'-m','yt_dlp','--ignore-config','--no-cache-dir','--cookies',str(p),'--js-runtimes','node','--no-playlist','--retries','0','--fragment-retries','0','--extractor-retries','0','--no-progress','--ffmpeg-location',imageio_ffmpeg.get_ffmpeg_exe(),'-f','ba,bv[height<=720]/b[height<=720]','-o','media.%(format_id)s.%(ext)s','https://www.youtube.com/watch?v=g0KyIyw2anA']
+              run=subprocess.run(cmd,capture_output=True,timeout=260)
+              p.unlink(missing_ok=True)
+              err=run.stderr.decode(errors='ignore').lower()
+              got=set()
+              for file in pathlib.Path().glob('media.*'):
+                  if file.suffix not in ['.mp4','.m4a','.webm','.mkv']:continue
+                  for stream in ['a','v']:
+                      test=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-xerror','-i',str(file),'-map','0:'+stream+':0','-f','null','-'],capture_output=True)
+                      if not test.returncode:got.add(stream)
+              print('VERIFICADO audio', 'a' in got,'video','v' in got)
+              if len(got)!=2:
+                  for part,code in [('not a bot','verificacion_youtube'),('no longer valid','sesion_invalida'),('sign in','requiere_inicio'),('403','acceso_denegado'),('429','limite'),('netscape','formato_cookies'),('requested format','formato_multimedia'),('unavailable','no_disponible'),('timed out','tiempo_agotado')]:
+                      if part in err:stop(code)
+                  stop('sin_medios_verificables')
+          PY
