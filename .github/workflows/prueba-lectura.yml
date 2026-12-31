@@ -1,0 +1,34 @@
+name: Prueba puntual de audio y video sin login
+on:
+  push:
+    branches: [prueba/era-swap-3112]
+    paths: ['.github/workflows/prueba-lectura.yml']
+permissions: {}
+jobs:
+  prueba:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Comprobar descarga y decodificación local sin publicar archivos
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          python3 -m pip install -q 'yt-dlp[default]' imageio-ffmpeg
+          python3 -m yt_dlp --version
+          python3 - <<'PY'
+          import subprocess,sys,pathlib,imageio_ffmpeg,re
+          ff=imageio_ffmpeg.get_ffmpeg_exe()
+          for stream,fmt,sel in [('audio','ba','0:a:0'),('video','bv[height<=720]/b[height<=720]','0:v:0')]:
+              run=subprocess.run([sys.executable,'-m','yt_dlp','--ignore-config','--js-runtimes','node','--no-playlist','--retries','0','--extractor-retries','0','--fragment-retries','0','--no-progress','-f',fmt,'-o',stream+'.%(ext)s','https://www.youtube.com/watch?v=g0KyIyw2anA'],capture_output=True,text=True)
+              print('RESULTADO',stream,run.returncode,flush=True)
+              if run.returncode:
+                  print('DIAGNOSTICO',re.sub(r'https?://\S+','[URL]',run.stderr)[-650:],flush=True)
+                  if 'not a bot' in run.stderr or 'Sign in' in run.stderr: break
+                  continue
+              file=next(pathlib.Path('.').glob(stream+'.*'))
+              ret=subprocess.run([ff,'-v','error','-xerror','-i',str(file),'-map',sel,'-f','null','-'],capture_output=True)
+              print('VERIFICADO',stream,file.stat().st_size,ret.returncode,flush=True)
+              file.unlink()
+          PY
