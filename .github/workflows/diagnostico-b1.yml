@@ -1,32 +1,49 @@
-name: Diagnostico B1 sin credenciales
+name: Prueba yt-dlp v1.0
 on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Enlace de YouTube autorizado
+        required: true
   push:
     branches: ['prueba/diagnostico-b1-3112']
     paths: ['.github/workflows/diagnostico-b1.yml']
 permissions: {}
 jobs:
-  diagnostico:
+  prueba:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     steps:
-      - name: Preparar entorno aislado
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: denoland/setup-deno@v2
+      - name: Instalar
         run: |
-          python3 -m venv /tmp/b1
-          /tmp/b1/bin/pip install -q --pre -U 'yt-dlp[default]' bgutil-ytdlp-pot-provider
-          /tmp/b1/bin/pip check
-          /tmp/b1/bin/python -c "import importlib.metadata as m; print('Version instalada:',m.version('yt-dlp'))"
-          /tmp/b1/bin/pip list | grep -Ei 'yt-dlp|bgutil'
-          docker run -d --rm --name proveedor --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
-          sleep 5
-          curl -sS --max-time 5 -o /dev/null http://127.0.0.1:4416/
-      - name: Comprobar acceso por pista sin conservar contenido
+          python -m pip install -q -U --pre "yt-dlp[default]" bgutil-ytdlp-pot-provider==2.0.2
+          python -m pip check
+          python -m pip list | grep -Ei 'yt-dlp|bgutil'
+          deno --version
+      - name: Comprobar servicio
         run: |
-          /tmp/b1/bin/python - <<'PY'
+          docker run --name proveedor -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2
+          for i in $(seq 30); do
+            if curl --max-time 2 -sf http://127.0.0.1:4416/ping >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Comprobar muestras
+        env:
+          VIDEO_URL: ${{ inputs.url || 'https://www.youtube.com/watch?v=g0KyIyw2anA' }}
+        run: |
+          set -o pipefail
+          python - <<'PY' | tee registro.log
+          import os
           import subprocess,sys,tempfile,pathlib,re
           def serverlog():
               return subprocess.run(['docker','logs','proveedor'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout
           def report(label,source,data):
-              tags=['login_required','sign in','not a bot','generating a','generated a','fetching po token','generating po token','generated po token','generated pot','/get_pot','po token required','missing po token','no po token','gvs po token','player po token','po token providers','downloading webpage','player api json','downloading m3u8','downloading 1 format','unable to download video data','http error 403','http error 429','requested format','timed out','certificate verify failed','challenge solving failed','video unavailable']
+              tags=['login_required','sign in','not a bot','generating a','generated a','fetching po token','generating po token','generated po token','generated pot','/get_pot','po token required','missing po token','no po token','gvs po token','player po token','po token providers','downloading webpage','player api json','downloading m3u8','downloading 1 format','unable to download video data','http error 403','http error 429','requested format','timed out','certificate verify failed','challenge solving failed','video unavailable','js runtimes','deno','destination:','100%','error:','warning:','po token','web_safari','web safari','mweb','tv player']
               text=data.decode(errors='replace').lower()
               for i,line in enumerate(text.splitlines(),1):
                   hits=[t for t in tags if t in line]
@@ -36,10 +53,13 @@ jobs:
               print('CHECK',label,source,[(t,text.count(t)) for t in tags[:3]+['generating a']])
               return text
           with tempfile.TemporaryDirectory() as folder:
+              url=os.environ['VIDEO_URL']
+              if not re.fullmatch(r'https://(?:(?:www\.|m\.)?youtube\.com/watch\?v=|youtu\.be/)[\w-]{11}(?:&[^\s]*)?',url):
+                  sys.exit('URL no admitida')
               ok=True
-              for label,fmt in [('video','bv[height<=720]'),('audio','ba')]:
+              for label,fmt in [('video','wv'),('audio','wa')]:
                   start=len(serverlog())
-                  p=subprocess.run([sys.executable,'-m','yt_dlp','--ignore-config','--no-playlist','--js-runtimes','node','--test','--verbose','--retries','0','--extractor-retries','0','--fragment-retries','0','-f',fmt,'-o',label,'https://www.youtube.com/watch?v=g0KyIyw2anA'],cwd=folder,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
+                  p=subprocess.run([sys.executable,'-m','yt_dlp','--ignore-config','--no-playlist','--js-runtimes','deno','--extractor-args','youtube:player-client=mweb,tv,web_safari','--test','--verbose','--retries','0','--extractor-retries','0','--fragment-retries','0','-f',fmt,'-o',label,'--',url],cwd=folder,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
                   log=report(label,'yt-dlp',p.stdout)
                   report(label,'BGUtil',serverlog()[start:])
                   if not p.returncode and pathlib.Path(folder,label).stat().st_size:
@@ -48,8 +68,24 @@ jobs:
                   ok=False
                   reason=next((s for s in ['login_required','not a bot','sign in','http error 403','http error 429','requested format','unavailable','timed out','certificate'] if s in log),'otro error')
                   print(label,reason)
-                  if reason in ['login_required','not a bot','sign in','http error 429']: break
+                  if reason in ['login_required','not a bot','sign in','http error 429']:
+                      print('audio omitido si quedaba pendiente por verificacion')
+                      break
               sys.exit(0 if ok else 1)
           PY
+
       - if: always()
-        run: docker stop proveedor || true
+        run: |
+          docker stop proveedor || true
+          if test -f registro.log; then
+            echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+            cat registro.log >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: registro
+          path: registro.log
+          retention-days: 1
+          if-no-files-found: ignore
