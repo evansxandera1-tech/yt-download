@@ -12,7 +12,9 @@ jobs:
       - name: Preparar entorno aislado
         run: |
           python3 -m venv /tmp/b1
-          /tmp/b1/bin/pip install -q 'yt-dlp[default]==2026.12.12' bgutil-ytdlp-pot-provider
+          /tmp/b1/bin/pip install -q --pre -U 'yt-dlp[default]' bgutil-ytdlp-pot-provider
+          /tmp/b1/bin/pip check
+          /tmp/b1/bin/python -c "import importlib.metadata as m; print('Version instalada:',m.version('yt-dlp'))"
           /tmp/b1/bin/pip list | grep -Ei 'yt-dlp|bgutil'
           docker run -d --rm --name proveedor --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
           sleep 5
@@ -27,6 +29,11 @@ jobs:
                   p=subprocess.run([sys.executable,'-m','yt_dlp','--ignore-config','--no-playlist','--js-runtimes','node','--test','--verbose','--retries','0','--extractor-retries','0','--fragment-retries','0','-f',fmt,'-o',label,'https://www.youtube.com/watch?v=g0KyIyw2anA'],cwd=folder,capture_output=True,timeout=100)
                   log=(p.stdout+p.stderr).decode(errors='replace').lower()
                   print(label,'plugin detectado:', 'bgutil' in log)
+                  server=subprocess.run(['docker','logs','proveedor'],capture_output=True)
+                  events=(server.stdout+server.stderr).decode(errors='replace').lower()
+                  print('Registro de proveedor en yt-dlp:',any('bgutil' in l and 'po token providers' in l for l in log.splitlines()))
+                  print('Indicio de solicitud:', '/get_pot' in events or 'fetching po token' in log or 'generating po token' in events)
+                  print('Indicio de generacion:', 'generated po token' in events or 'generated pot' in events)
                   if not p.returncode and pathlib.Path(folder,label).stat().st_size:
                       print(label,'muestra recibida')
                       continue
